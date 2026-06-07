@@ -1,0 +1,210 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Camera = workspace.CurrentCamera
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ============ SETTINGS ============
+local LOCK_PART = "Head"            -- "Head" or "HumanoidRootPart"
+local SMOOTHNESS = 0.15             -- 0.05 = snappy, 0.3 = smooth
+local MAX_DISTANCE = 500            -- Max stud range
+local TEAM_CHECK = true             -- Only lock onto enemies
+local FOV_RADIUS = 120              -- FOV circle radius in pixels
+-- ==================================
+
+local aimLockEnabled = false
+local currentTarget = nil
+
+-- ============ UI ============
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AimLockUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = LocalPlayer.PlayerGui
+
+-- FOV Circle (drawn with ImageLabel using a circle asset)
+local fovCircle = Instance.new("Frame", screenGui)
+fovCircle.Size = UDim2.new(0, FOV_RADIUS * 2, 0, FOV_RADIUS * 2)
+fovCircle.Position = UDim2.new(0.5, -FOV_RADIUS, 0.5, -FOV_RADIUS)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.ZIndex = 5
+fovCircle.Visible = false
+
+local fovStroke = Instance.new("UICorner", fovCircle)
+fovStroke.CornerRadius = UDim.new(1, 0)
+
+local fovBorder = Instance.new("UIStroke", fovCircle)
+fovBorder.Color = Color3.fromRGB(255, 255, 255)
+fovBorder.Thickness = 2
+fovBorder.Transparency = 0.4
+
+-- Toggle Button
+local button = Instance.new("TextButton", screenGui)
+button.Size = UDim2.new(0, 80, 0, 80)
+button.Position = UDim2.new(1, -100, 0.5, 40)
+button.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+button.BackgroundTransparency = 0.2
+button.TextColor3 = Color3.fromRGB(255, 255, 255)
+button.Font = Enum.Font.GothamBold
+button.TextScaled = true
+button.Text = "AIM\nLOCK"
+button.BorderSizePixel = 0
+button.ZIndex = 10
+
+local btnCorner = Instance.new("UICorner", button)
+btnCorner.CornerRadius = UDim.new(0, 16)
+
+local btnStroke = Instance.new("UIStroke", button)
+btnStroke.Color = Color3.fromRGB(255, 255, 255)
+btnStroke.Thickness = 2
+btnStroke.Transparency = 0.5
+
+-- Status label
+local statusLabel = Instance.new("TextLabel", screenGui)
+statusLabel.Size = UDim2.new(0, 120, 0, 28)
+statusLabel.Position = UDim2.new(1, -130, 0.5, 125)
+statusLabel.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+statusLabel.BackgroundTransparency = 0.3
+statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextScaled = true
+statusLabel.Text = "OFF"
+statusLabel.BorderSizePixel = 0
+statusLabel.ZIndex = 10
+
+local statusCorner = Instance.new("UICorner", statusLabel)
+statusCorner.CornerRadius = UDim.new(0, 6)
+
+-- Target label
+local targetLabel = Instance.new("TextLabel", screenGui)
+targetLabel.Size = UDim2.new(0, 200, 0, 28)
+targetLabel.Position = UDim2.new(0.5, -100, 0, 10)
+targetLabel.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+targetLabel.BackgroundTransparency = 0.4
+targetLabel.TextColor3 = Color3.fromRGB(255, 220, 80)
+targetLabel.Font = Enum.Font.GothamBold
+targetLabel.TextScaled = true
+targetLabel.Text = ""
+targetLabel.BorderSizePixel = 0
+targetLabel.ZIndex = 10
+targetLabel.Visible = false
+
+local targetCorner = Instance.new("UICorner", targetLabel)
+targetCorner.CornerRadius = UDim.new(0, 6)
+
+-- ============ HELPERS ============
+
+local function isEnemy(player)
+	if not TEAM_CHECK then return true end
+	if player.Team == nil or LocalPlayer.Team == nil then return true end
+	return player.Team ~= LocalPlayer.Team
+end
+
+local function isAlive(player)
+	if not player.Character then return false end
+	local hum = player.Character:FindFirstChild("Humanoid")
+	return hum and hum.Health > 0
+end
+
+local function getTargetPart(player)
+	if not player.Character then return nil end
+	return player.Character:FindFirstChild(LOCK_PART)
+end
+
+-- Check if a world position is within the FOV circle on screen
+local function isInFOV(worldPosition)
+	local screenPos, onScreen = Camera:WorldToViewportPoint(worldPosition)
+	if not onScreen then return false end
+
+	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+	local pointOnScreen = Vector2.new(screenPos.X, screenPos.Y)
+	local distance = (pointOnScreen - screenCenter).Magnitude
+
+	return distance <= FOV_RADIUS
+end
+
+-- Find nearest enemy within FOV
+local function getNearestEnemyInFOV()
+	local closest = nil
+	local closestDist = MAX_DISTANCE
+
+	local localChar = LocalPlayer.Character
+	if not localChar then return nil end
+	local localRoot = localChar:FindFirstChild("HumanoidRootPart")
+	if not localRoot then return nil end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and isEnemy(player) and isAlive(player) then
+			local part = getTargetPart(player)
+			if part then
+				local dist = (part.Position - localRoot.Position).Magnitude
+				if dist < closestDist and isInFOV(part.Position) then
+					closestDist = dist
+					closest = player
+				end
+			end
+		end
+	end
+
+	return closest
+end
+
+local function setEnabled(state)
+	aimLockEnabled = state
+	fovCircle.Visible = state
+	if state then
+		button.BackgroundColor3 = Color3.fromRGB(60, 200, 60)
+		statusLabel.Text = "ON"
+		statusLabel.TextColor3 = Color3.fromRGB(80, 255, 80)
+		fovBorder.Color = Color3.fromRGB(80, 255, 80)
+	else
+		button.BackgroundColor3 = Color3.fromRGB(255, 60, 60)
+		statusLabel.Text = "OFF"
+		statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+		currentTarget = nil
+		targetLabel.Visible = false
+	end
+end
+
+-- ============ BUTTON ============
+button.TouchTap:Connect(function()
+	setEnabled(not aimLockEnabled)
+end)
+
+button.MouseButton1Click:Connect(function()
+	setEnabled(not aimLockEnabled)
+end)
+
+-- ============ MAIN LOOP ============
+RunService.RenderStepped:Connect(function()
+	if not aimLockEnabled then return end
+
+	local localChar = LocalPlayer.Character
+	if not localChar then return end
+
+	currentTarget = getNearestEnemyInFOV()
+
+	if currentTarget then
+		local targetPart = getTargetPart(currentTarget)
+		if targetPart then
+			-- Smoothly lock camera onto target
+			local currentCFrame = Camera.CFrame
+			local targetCFrame = CFrame.new(currentCFrame.Position, targetPart.Position)
+			Camera.CFrame = currentCFrame:Lerp(targetCFrame, SMOOTHNESS)
+
+			-- FOV circle turns red when locked
+			fovBorder.Color = Color3.fromRGB(255, 60, 60)
+
+			targetLabel.Text = "ðŸŽ¯ " .. currentTarget.Name
+			targetLabel.Visible = true
+		end
+	else
+		-- FOV circle green when searching
+		fovBorder.Color = Color3.fromRGB(80, 255, 80)
+		targetLabel.Text = "No target in FOV"
+		targetLabel.Visible = true
+	end
+end)
+
+print("Mobile Aim Lock (FOV) loaded!")
